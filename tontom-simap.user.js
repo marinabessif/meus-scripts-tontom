@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Tontom-Simap (Servidor)
 // @namespace    simap-tjpe
-// @version      2.4.1
+// @version      2.4.3
 // @description  Menu de observações, Prioridades, painel móvel com fila de trabalho consolidada, filtros, botões de cópia individual, sincronização em tempo real e redirecionamento de foco por página, ano 4 dígitos, SISCONDJ - valor indisponível SISBAJUD, PROCESSO SUSPENSO (Até ulterior deliberação - Sem data de retorno).
 // @match        https://simap.svc.tjpe.jus.br/*
 // @match        https://frontend.pje.cloud.tjpe.jus.br/*
@@ -37,7 +37,7 @@
     // PARTE 1: LÓGICA DAS TAGS DE PRIORIDADE
     // ==========================================
 
-    const URL_PLANILHA = "https://docs.google.com/spreadsheets/d/1RFS3XkGQ7Ga1NqCMXJmqYGcR-JBCXtYB7r51quVb0yE/edit?gid=1744875210";
+    const URL_PLANILHA = "https://docs.google.com/spreadsheets/d/1RFS3XkGQ7Ga1NqCMXJmqYGcR-JBCXtYB7r51quVb0yE/edit?gid=697180574";
     const URL_PLANILHA_OBSERVACOES = "https://docs.google.com/spreadsheets/d/1RFS3XkGQ7Ga1NqCMXJmqYGcR-JBCXtYB7r51quVb0yE/edit?gid=388351178";
     let opcoesObservacoesDinamicas = null;
     let callbackAtualizarMenuObservacoes = null;
@@ -87,6 +87,7 @@
         .tag-saldo { background-color: #059669 !important; color: #fff !important; }
         .tag-incon { background-color: #d97706 !important; color: #fff !important; }
         .tag-scga { background-color: #facc15 !important; color: #000 !important; }
+        .tag-imp { background-color: #6f42c1 !important; color: #fff !important; }
     `);
 
     const BANCO_PRIORIDADES = new Map();
@@ -96,6 +97,9 @@
     const BANCO_SCGA = new Set();
     // Descrição curta da prioridade SCGA (ex: "Tutela/Liminar"), indexada pela chave do NPU
     const BANCO_PRIO_DESC = new Map();
+    // Armazena impedimentos detectados ou marcados em tempo real na sessão
+    const BANCO_IMPEDIMENTOS_SESSAO = new Map();
+    let npuEmEdicao = null;
 
     // Tabela de referência das prioridades do SCGA (Central de Atendimento / urgências).
     // "desc" é o texto que vem na coluna C (comparado sem acento, sem pontuação e sem diferenciar maiúsculas);
@@ -106,6 +110,7 @@
         { desc: "BLOQUEIO / DESBLOQUEIO", tag: "Bloq./Desbloq." },
         { desc: "HABILITAÇÃO DE ADVOGADO", tag: "Hab. Adv" },
         { desc: "RETIFICAR O VALOR DA CAUSA", tag: "Retif. Valor da Causa" },
+        { desc: "RETIFICAR VALOR DA CAUSA", tag: "Retif. Valor da Causa" },
         { desc: "SOLICITAÇÃO DE CERTIDÃO P/AGRAVO", tag: "Certidão Agravo" },
         { desc: "CUSTAS - PARCELAMENTO - DIRETORIAS", tag: "Custas Parc." },
         { desc: "CUSTAS - EMISSÃO DE GUIA - DIRETORIAS", tag: "Custas Emiss." },
@@ -204,7 +209,8 @@
     function extrairTagEspecial(textoCelula) {
         if (!textoCelula) return null;
         const str = String(textoCelula).trim();
-        const match = str.match(/(saldo|inconsist[êe]ncias?|incon)(?:\s+plan|\s+planilha)?\s+([a-zà-ú]{3,})\s+(\d{1,2})/i);
+        const match = str.match(/(saldo|inconsist[êe]ncias?|incon)(?:\s+plan|\s+planilha)?\s+([a-zà-ú]{3,})\s+(\d{1,2})/i)
+            || str.match(/(saldo|inconsist[êe]ncias?|incon)\b.*?\b(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zà-ú]*\s+(\d{1,2})\b/i);
         if (match) {
             const tipoRaw = match[1].toLowerCase();
             const tipo = tipoRaw.includes('saldo') ? 'Saldo' : 'INCON';
@@ -282,7 +288,7 @@
     function carregarDadosPlanilha() {
         const { id, gid } = extrairIdEAbas(URL_PLANILHA);
         if (!id) return;
-        const csvUrl = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&gid=${gid}`;
+        const csvUrl = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&gid=${gid}&headers=1`;
         GM_xmlhttpRequest({
             method: "GET",
             url: csvUrl,
@@ -484,6 +490,21 @@
                                         tagScgaNode.title = "SCGA";
                                         el.appendChild(tagScgaNode);
                                     }
+
+                                    // Tag roxa IMP (Impedimento) para a servidora Thamyris
+                                    if (verificarSeThamyris()) {
+                                        const procVarrido = processosVarridos.find(p => p.chave === chave);
+                                        const dadosImp = BANCO_IMPEDIMENTOS_SESSAO.get(chave);
+                                        const temImp = (dadosImp && dadosImp.temImpedimento) || (procVarrido && procVarrido.temImpedimento);
+
+                                        if (temImp && !el.querySelector(".tag-imp")) {
+                                            const tagImpNode = document.createElement("span");
+                                            tagImpNode.className = "tag-prioridade tag-imp";
+                                            tagImpNode.textContent = "IMP";
+                                            tagImpNode.title = (dadosImp && dadosImp.texto) || (procVarrido && procVarrido.obsTexto) || "Impedimento do Cumprimento";
+                                            el.appendChild(tagImpNode);
+                                        }
+                                    }
                                 }
                             });
                         }
@@ -491,6 +512,30 @@
                 }
             }
         });
+
+        // Atualiza dinamicamente as tags IMP em elementos de NPU que já possuíam tags
+        if (verificarSeThamyris()) {
+            elementos.forEach(el => {
+                if (el.closest('#painelContadoresServidor') || el.closest('#containerMenuTontom')) return;
+                const m = (el.innerText || '').match(regexNPU);
+                if (!m) return;
+                const chave = limparNPU(m[0]);
+                const procVarrido = processosVarridos.find(p => p.chave === chave);
+                const dadosImp = BANCO_IMPEDIMENTOS_SESSAO.get(chave);
+                const temImp = (dadosImp && dadosImp.temImpedimento) || (procVarrido && procVarrido.temImpedimento);
+
+                const tagExistente = el.querySelector(".tag-imp");
+                if (temImp && !tagExistente) {
+                    const tagImpNode = document.createElement("span");
+                    tagImpNode.className = "tag-prioridade tag-imp";
+                    tagImpNode.textContent = "IMP";
+                    tagImpNode.title = (dadosImp && dadosImp.texto) || (procVarrido && procVarrido.obsTexto) || "Impedimento do Cumprimento";
+                    el.appendChild(tagImpNode);
+                } else if (!temImp && tagExistente) {
+                    tagExistente.remove();
+                }
+            });
+        }
     }
 
     function childText(el) {
@@ -661,13 +706,61 @@
 
     let textoPrevioAoSelect = "";
 
+    // Detecta se a servidora Thamyris Ferreira Santos está logada
+    function verificarSeThamyris() {
+        const docText = (document.body ? document.body.innerText : "") || "";
+        return /THAMYRIS\s+FERREIRA/i.test(docText);
+    }
+
+    // Captura o NPU do processo ativo em edição ou o último clicado na tabela
+    function obterNpuDoProcessoAtual() {
+        const regexNPU = /\b\d{7}[-.]?\d{2}[-.]?\d{4}[-.]?\d[-.]?\d{2}[-.]?\d{4}\b/;
+        const txtArea = document.getElementById('field_observacao');
+        if (txtArea) {
+            // 1. Procura no modal ou diálogo que envolve o campo de observação
+            const dialog = txtArea.closest('.p-dialog, .ui-dialog, [role="dialog"], .modal, div[id*="dialog"]');
+            if (dialog) {
+                const m = dialog.innerText.match(regexNPU);
+                if (m) return limparNPU(m[0]);
+            }
+            // 2. Procura em títulos de diálogos abertos
+            const titles = Array.from(document.querySelectorAll('.p-dialog-title, .p-dialog-header, h1, h2, h3, h4'));
+            for (const t of titles) {
+                const m = t.innerText.match(regexNPU);
+                if (m) return limparNPU(m[0]);
+            }
+        }
+        // 3. Usa o último NPU capturado no clique da linha
+        if (npuEmEdicao) return npuEmEdicao;
+        return null;
+    }
+
+    // Marca imediatamente o impedimento de um processo em tempo real (painel + tabela do SIMAP)
+    function marcarImpedimentoProcessoEmTempoReal(chaveNpu, temImp, texto) {
+        if (!chaveNpu) return;
+
+        BANCO_IMPEDIMENTOS_SESSAO.set(chaveNpu, {
+            temImpedimento: temImp,
+            texto: texto || (temImp ? "*IMPEDIMENTO DO CUMPRIMENTO" : "")
+        });
+
+        // 1. Atualiza na lista do painel consolidado ("Meus Processos")
+        const processo = processosVarridos.find(p => p.chave === chaveNpu);
+        if (processo) {
+            processo.temImpedimento = temImp;
+            processo.obsTexto = texto || (temImp ? "*IMPEDIMENTO DO CUMPRIMENTO" : "");
+            atualizarFilaTrabalhoPainel();
+        }
+
+        // 2. Atualiza a tag roxa IMP na tabela do SIMAP imediatamente
+        aplicarTagsNaTela();
+    }
+
     function injetarMenuFlutuante() {
         const txtAreaOriginal = document.getElementById('field_observacao');
         if (!txtAreaOriginal || document.getElementById('containerMenuTontom')) return;
 
-        // Detecta se a servidora Thamyris Ferreira Santos está logada
-        const docText = document.body.innerText || "";
-        const isThamyris = docText.includes("THAMYRIS FERREIRA") || docText.includes("Thamyris Ferreira") || docText.includes("thamyris ferreira");
+        const isThamyris = verificarSeThamyris();
 
         const listaInicial = (opcoesObservacoesDinamicas && opcoesObservacoesDinamicas.length > 0)
             ? opcoesObservacoesDinamicas
@@ -951,7 +1044,7 @@
             }
         }, 400);
 
-        // Intercepta o clique no botão Salvar para embutir [NOTIFICADO] se marcado
+        // Intercepta o clique no botão Salvar para embutir [NOTIFICADO] se marcado e sincronizar impedimento em tempo real
         const btnSalvar = Array.from(document.querySelectorAll('button')).find(btn => btn.innerText.includes('Salvar') || btn.textContent.includes('Salvar'));
         if (btnSalvar) {
             btnSalvar.addEventListener('click', function(e) {
@@ -966,6 +1059,13 @@
                     txtAreaOriginal.value = texto;
                 }
                 dispararEventos(txtAreaOriginal);
+
+                // Sincroniza imediatamente o status de impedimento do processo em tempo real
+                const chave = obterNpuDoProcessoAtual();
+                if (chave) {
+                    const eImp = /IMPEDIMENTO/i.test(txtAreaOriginal.value);
+                    marcarImpedimentoProcessoEmTempoReal(chave, eImp, txtAreaOriginal.value.trim());
+                }
             }, true); // Capturando (executa antes dos listeners de bubbling do Angular)
         }
 
@@ -1263,6 +1363,12 @@
             const textoFinal = `${opcaoSelecionada.prefixo} | Motivo: ${val}`;
             substituirTextoTemporario(textoFinal);
 
+            // Marca imediatamente em tempo real!
+            const chave = obterNpuDoProcessoAtual();
+            if (chave) {
+                marcarImpedimentoProcessoEmTempoReal(chave, true, textoFinal);
+            }
+
             // Conclui a seleção
             select.value = '';
             divImpedimento.style.display = 'none';
@@ -1451,6 +1557,7 @@
                             <option value="ativos" selected>Status: Ativos (Pen/And)</option>
                             <option value="todos">Status: Todos</option>
                             <option value="Pendente">Status: Pendentes</option>
+                            ${verificarSeThamyris() ? '<option value="pendente_sem_obs">Status: Pendentes sem obs</option>' : ''}
                             <option value="Em andamento">Status: Em andamento</option>
                             <option value="Finalizado">Status: Finalizados</option>
                         </select>
@@ -1764,7 +1871,17 @@
                     const livros = inlinePiBooks(linha);
                     const qtdLivros = livros.length;
 
-                    // 3. Compara com os dados guardados
+                    // 3. Sincroniza dados de impedimento em tempo real se alterados na sessão
+                    if (BANCO_IMPEDIMENTOS_SESSAO.has(chaveNpu)) {
+                        const dadosSessao = BANCO_IMPEDIMENTOS_SESSAO.get(chaveNpu);
+                        if (processo.temImpedimento !== dadosSessao.temImpedimento) {
+                            processo.temImpedimento = dadosSessao.temImpedimento;
+                            processo.obsTexto = dadosSessao.texto;
+                            houveAlteracao = true;
+                        }
+                    }
+
+                    // 4. Compara com os dados guardados
                     if (processo.status !== statusText || processo.notif !== qtdLivros) {
                         processo.status = statusText;
                         processo.notif = qtdLivros;
@@ -1809,6 +1926,29 @@
         atualizarValoresPainel(totalGeral, finGeral, andGeral, notifGeral, processando);
     }
 
+    // Garante que o filtro "Pendentes sem obs" só exista para a servidora Thamyris
+    function ajustarFiltroStatusParaThamyris() {
+        const elStatus = document.getElementById("filtroStatus");
+        if (!elStatus) return;
+        const jaTem = !!elStatus.querySelector('option[value="pendente_sem_obs"]');
+        const eThamyris = verificarSeThamyris();
+
+        if (eThamyris && !jaTem) {
+            const opt = document.createElement('option');
+            opt.value = 'pendente_sem_obs';
+            opt.innerText = 'Status: Pendentes sem obs';
+            const optPendente = elStatus.querySelector('option[value="Pendente"]');
+            if (optPendente && optPendente.nextSibling) {
+                elStatus.insertBefore(opt, optPendente.nextSibling);
+            } else {
+                elStatus.appendChild(opt);
+            }
+        } else if (!eThamyris && jaTem) {
+            const opt = elStatus.querySelector('option[value="pendente_sem_obs"]');
+            if (opt) opt.remove();
+        }
+    }
+
     // Atualiza a visualização da fila de trabalho com botões de ação corretos e filtros dinâmicos
     function atualizarFilaTrabalhoPainel(mensagemStatus) {
         const container = document.getElementById("listaFilaTrabalho");
@@ -1821,6 +1961,8 @@
                 </div>`;
             return;
         }
+
+        ajustarFiltroStatusParaThamyris();
 
         if (processosVarridos.length === 0) {
             container.innerHTML = `
@@ -1843,6 +1985,8 @@
         // 1. Aplica o filtro de Status
         if (statusFiltro === "ativos") {
             ordenados = ordenados.filter(p => p.status !== "Finalizado");
+        } else if (statusFiltro === "pendente_sem_obs") {
+            ordenados = ordenados.filter(p => p.status === "Pendente" && !p.temImpedimento);
         } else if (statusFiltro !== "todos") {
             ordenados = ordenados.filter(p => p.status === statusFiltro);
         }
@@ -1911,6 +2055,11 @@
 
             if (p.scga) {
                 tagEspHtml += `<span style="display:inline-block; margin-left:4px; padding:1px 4px; font-weight:bold; font-size:9px; color:#000; border-radius:3px; background:#facc15;">SCGA</span>`;
+            }
+
+            if (p.temImpedimento && verificarSeThamyris()) {
+                const tituloImp = p.obsTexto ? p.obsTexto.replace(/"/g, '&quot;') : "Processo com Impedimento de Cumprimento";
+                tagEspHtml += `<span title="${tituloImp}" style="display:inline-block; margin-left:4px; padding:1px 4px; font-weight:bold; font-size:9px; color:#fff; border-radius:3px; background:#6f42c1; cursor:help;">IMP</span>`;
             }
 
             // O NPU vira um link interno limpo
@@ -2191,12 +2340,12 @@
             const diagPagina = { passada: passada, pagina: paginaAtual, linhas: linhas.length, comNpu: 0, novos: 0, repetidos: 0, semNpu: 0, multiNpu: 0 };
             diagnosticoVarredura.paginas.push(diagPagina);
 
-            linhas.forEach(linha => {
+            for (const linha of linhas) {
                 const textoLinha = childText(linha);
-                if (!textoLinha || textoLinha.includes("Nenhum registro encontrado")) return;
+                if (!textoLinha || textoLinha.includes("Nenhum registro encontrado")) continue;
 
                 const matchNPU = textoLinha.match(regexValidaNPU);
-                if (!matchNPU) { diagPagina.semNpu++; return; }
+                if (!matchNPU) { diagPagina.semNpu++; continue; }
                 diagPagina.comNpu++;
                 const todosNpus = textoLinha.match(new RegExp(regexValidaNPU.source, 'g')) || [];
                 if (new Set(todosNpus.map(limparNPU)).size > 1) diagPagina.multiNpu++;
@@ -2215,7 +2364,7 @@
                             linha: textoLinha.replace(/\s+/g, ' ').substring(0, 200)
                         });
                     }
-                    return;
+                    continue;
                 }
                 diagPagina.novos++;
 
@@ -2231,6 +2380,20 @@
                 const prioridadeIdentificada = BANCO_PRIORIDADES.has(chaveNpu) ? BANCO_PRIORIDADES.get(chaveNpu) : null;
                 const parsedPrio = prioridadeIdentificada ? parseFloat(String(prioridadeIdentificada).replace(',', '.')) : 999;
 
+                // Verifica observações no ícone livro amarelo (detecta especificamente *IMPEDIMENTO DO CUMPRIMENTO exclusivo para a servidora Thamyris)
+                const obsLinha = verificarSeThamyris() ? await obterDadosObservacaoLinha(linha) : { temObs: false, temImpedimento: false, texto: "" };
+
+                let temImpFinal = obsLinha.temImpedimento;
+                let textoObsFinal = obsLinha.texto;
+
+                if (BANCO_IMPEDIMENTOS_SESSAO.has(chaveNpu)) {
+                    const dadosSessao = BANCO_IMPEDIMENTOS_SESSAO.get(chaveNpu);
+                    temImpFinal = dadosSessao.temImpedimento;
+                    textoObsFinal = dadosSessao.texto || textoObsFinal;
+                } else if (temImpFinal) {
+                    BANCO_IMPEDIMENTOS_SESSAO.set(chaveNpu, { temImpedimento: true, texto: textoObsFinal });
+                }
+
                 const entrada = {
                     npu: npuFormatado,
                     chave: chaveNpu,
@@ -2241,11 +2404,13 @@
                     prioValor: parsedPrio,
                     status: statusText,
                     notif: qtdLivrosNaLinha,
+                    temImpedimento: temImpFinal,
+                    obsTexto: textoObsFinal,
                     pagina: paginaAtual
                 };
                 processosVarridos.push(entrada);
                 processosMapeados.set(chaveNpu, entrada);
-            });
+            }
 
             // Progresso parcial: sempre calculado a partir de processosVarridos (fonte única da verdade)
             recalcularContadoresGlobais(true);
@@ -2298,6 +2463,58 @@
             lista.parentElement.insertBefore(el, lista);
         }
         el.innerText = msg;
+    }
+
+    // Identifica o ícone de observação preenchida (livro amarelo) na linha da tabela do SIMAP
+    function extrairIconeObservacao(linha) {
+        if (!linha) return null;
+        return linha.querySelector('i[class*="pi-book"][class*="yellow"], button[title*="Ver observação"] i, [aria-label*="Ver observação"] i');
+    }
+
+    // Lê o tooltip da observação via mouseenter de forma assíncrona (com micro-espera se necessário)
+    async function obterDadosObservacaoLinha(linha) {
+        if (!linha) return { temObs: false, temImpedimento: false, texto: "" };
+
+        const textoDireto = (linha.innerText || "") + " " + (linha.textContent || "");
+        if (/IMPEDIMENTO/i.test(textoDireto)) {
+            return { temObs: true, temImpedimento: true, texto: "*IMPEDIMENTO DO CUMPRIMENTO" };
+        }
+
+        const iconeObs = extrairIconeObservacao(linha);
+        if (!iconeObs) {
+            return { temObs: false, temImpedimento: false, texto: "" };
+        }
+
+        const container = iconeObs.closest('span.relative') || iconeObs.closest('td') || linha;
+        const trigger = container.querySelector('span[tooltipposition]') || container.querySelector('button') || iconeObs;
+        let textoObs = "";
+
+        if (trigger) {
+            try {
+                trigger.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+                let tooltip = document.querySelector('.p-tooltip-text, .p-tooltip');
+                textoObs = tooltip ? tooltip.innerText.trim() : "";
+
+                if (!textoObs) {
+                    await esperar(25);
+                    tooltip = document.querySelector('.p-tooltip-text, .p-tooltip');
+                    textoObs = tooltip ? tooltip.innerText.trim() : "";
+                }
+
+                trigger.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+                const tooltipsAbertos = document.querySelectorAll('.p-tooltip');
+                tooltipsAbertos.forEach(t => t.remove());
+            } catch (e) {
+                console.warn('[Tontom] Erro ao ler tooltip de observação:', e);
+            }
+        }
+
+        const temImp = /IMPEDIMENTO/i.test(textoObs);
+        return {
+            temObs: true,
+            temImpedimento: temImp,
+            texto: textoObs
+        };
     }
 
     function inlinePiBooks(linha) {
@@ -2493,22 +2710,57 @@
         }
     }, 500);
 
-    // Observador DOM para aplicar tags de prioridade, menu e monitorar atualizações em tempo real
+    // Observador DOM para aplicar tags de prioridade, menu e monitorar atualizações em tempo real (com debounce contra travamentos)
+    let timeoutObserver = null;
     const observer = new MutationObserver((mutations) => {
-        // Ignora atualizações se a mutação ocorreu apenas dentro do nosso próprio painel ou menu flutuante
-        const apenasNossoPainel = mutations.every(m =>
-            m.target.closest('#painelContadoresServidor') ||
-            m.target.closest('#containerMenuTontom') ||
-            m.target.closest('#tontomControlesServidor')
-        );
+        // Ignora atualizações se a mutação ocorreu apenas dentro do nosso próprio painel, menu flutuante ou tooltips do PrimeNG
+        const apenasNossoPainel = mutations.every(m => {
+            const t = m.target;
+            if (!t || !t.closest) return false;
+            return t.closest('#painelContadoresServidor') ||
+                   t.closest('#containerMenuTontom') ||
+                   t.closest('#tontomControlesServidor') ||
+                   t.closest('.p-tooltip');
+        });
         if (apenasNossoPainel) return;
 
-        criarControlesServidor();
-        aplicarTagsNaTela();
-        injetarMenuFlutuante();
-        atualizarDadosPaginaAtual();
+        if (timeoutObserver) clearTimeout(timeoutObserver);
+        timeoutObserver = setTimeout(() => {
+            criarControlesServidor();
+            aplicarTagsNaTela();
+            injetarMenuFlutuante();
+            atualizarDadosPaginaAtual();
+        }, 120);
     });
     observer.observe(document.body, { childList: true, subtree: true });
+
+    // Captura em tempo real cliques na tabela para identificar o NPU e cliques em "Salvar" de observações
+    document.addEventListener('click', (e) => {
+        // 1. Identifica a linha da tabela clicada
+        const tr = e.target.closest('tr[data-cy="entityTable"], tbody tr');
+        if (tr && !tr.closest('#painelContadoresServidor') && !tr.closest('#containerMenuTontom')) {
+            const m = tr.innerText.match(/\b\d{7}[-.]?\d{2}[-.]?\d{4}[-.]?\d[-.]?\d{2}[-.]?\d{4}\b/);
+            if (m) {
+                npuEmEdicao = limparNPU(m[0]);
+            }
+        }
+
+        // 2. Se clicou em qualquer botão "Salvar" com modal de observação aberto
+        const btn = e.target.closest('button');
+        if (btn) {
+            const btnText = (btn.innerText || btn.textContent || "").trim();
+            if (btnText.includes('Salvar')) {
+                const txtArea = document.getElementById('field_observacao');
+                if (txtArea) {
+                    const chave = obterNpuDoProcessoAtual();
+                    if (chave) {
+                        const eImp = /IMPEDIMENTO/i.test(txtArea.value);
+                        marcarImpedimentoProcessoEmTempoReal(chave, eImp, txtArea.value.trim());
+                    }
+                }
+            }
+        }
+    }, true);
 
     // ==========================================
     // PARTE 4: AUTOMAÇÃO DE BUSCA DE NPU POR HASH
