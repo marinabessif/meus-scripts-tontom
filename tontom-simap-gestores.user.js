@@ -17,7 +17,7 @@
 (function () {
     'use strict';
     const isPJe = window.location.hostname.includes("pje");
-    const URL_PLANILHA = "https://docs.google.com/spreadsheets/d/1RFS3XkGQ7Ga1NqCMXJmqYGcR-JBCXtYB7r51quVb0yE/edit?gid=1744875210";
+    const URL_PLANILHA = "https://docs.google.com/spreadsheets/d/1RFS3XkGQ7Ga1NqCMXJmqYGcR-JBCXtYB7r51quVb0yE/edit?gid=697180574";
     const URL_PLANILHA_OBSERVACOES = "https://docs.google.com/spreadsheets/d/1RFS3XkGQ7Ga1NqCMXJmqYGcR-JBCXtYB7r51quVb0yE/edit?gid=388351178";
     let opcoesObservacoesDinamicas = null;
     let callbackAtualizarMenuObservacoes = null;
@@ -79,6 +79,7 @@
         { desc: "BLOQUEIO / DESBLOQUEIO", tag: "Bloq./Desbloq." },
         { desc: "HABILITAÇÃO DE ADVOGADO", tag: "Hab. Adv" },
         { desc: "RETIFICAR O VALOR DA CAUSA", tag: "Retif. Valor da Causa" },
+        { desc: "RETIFICAR VALOR DA CAUSA", tag: "Retif. Valor da Causa" },
         { desc: "SOLICITAÇÃO DE CERTIDÃO P/AGRAVO", tag: "Certidão Agravo" },
         { desc: "CUSTAS - PARCELAMENTO - DIRETORIAS", tag: "Custas Parc." },
         { desc: "CUSTAS - EMISSÃO DE GUIA - DIRETORIAS", tag: "Custas Emiss." },
@@ -1232,7 +1233,8 @@
     function extrairTagEspecial(textoCelula) {
         if (!textoCelula) return null;
         const str = String(textoCelula).trim();
-        const match = str.match(/(saldo|inconsist[êe]ncias?|incon)(?:\s+plan|\s+planilha)?\s+([a-zà-ú]{3,})\s+(\d{1,2})/i);
+        const match = str.match(/(saldo|inconsist[êe]ncias?|incon)(?:\s+plan|\s+planilha)?\s+([a-zà-ú]{3,})\s+(\d{1,2})/i)
+            || str.match(/(saldo|inconsist[êe]ncias?|incon)\b.*?\b(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)[a-zà-ú]*\s+(\d{1,2})\b/i);
         if (match) {
             const tipoRaw = match[1].toLowerCase();
             const tipo = tipoRaw.includes('saldo') ? 'Saldo' : 'INCON';
@@ -1316,7 +1318,7 @@
     function carregarDadosPlanilha() {
         const { id, gid } = extrairIdEAbas(URL_PLANILHA);
         if (!id) return;
-        const csvUrl = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&gid=${gid}`;
+        const csvUrl = `https://docs.google.com/spreadsheets/d/${id}/gviz/tq?tqx=out:csv&gid=${gid}&headers=1`;
         
         fetch(csvUrl)
             .then(res => {
