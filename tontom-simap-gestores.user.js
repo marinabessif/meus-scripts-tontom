@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name          Tontom-Simap - Gestores
 // @namespace     simap-tjpe
-// @version      1.9.1
+// @version      1.9.2
 // @description   Extensão para gestores: injeta tags de prioridade (P1-P9), tags de Saldo/INCON/SCGA nos NPUs, busca no menu, opção SCGA-Em desacordo com a IS, menu de observações padronizadas e botão flutuante Colar NPU e Buscar
 // @match         https://simap.svc.tjpe.jus.br/*
 // @match         https://*.tjpe.jus.br/*
